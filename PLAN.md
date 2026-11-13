@@ -76,7 +76,7 @@ flowchart LR
   - `BigQuery Job User` on the project
   - `BigQuery Data Editor` on the `weather` dataset
 - The GitHub workflow signs in as that service account:
-  - **Preferred: Workload Identity Federation (keyless).** GitHub's OIDC token is exchanged for short-lived Google credentials, so no key exists anywhere. Google's guide assumes a billed project, so check in Phase 1 that it works on the sandbox project.
+  - **Preferred: Workload Identity Federation (keyless).** GitHub's OIDC token is exchanged for short-lived Google credentials, so no key exists anywhere. **Confirmed in Phase 1:** it works on the no-billing sandbox project (smoke-test run 43370580104 passed as `ingest-gha`), so the key fallback below isn't needed.
   - **Fallback: service account JSON key** stored only as the GitHub Actions secret `GCP_SA_KEY`. Never commit it, and delete the key at teardown.
 - *Alternative considered:* Google Apps Script time-driven triggers. They're free, need no billing, run as you (so no keys), and stay all-Google. Rejected because it means rewriting the ingest code in Apps Script JavaScript, and Apps Script isn't one of the assignment's listed options.
 
