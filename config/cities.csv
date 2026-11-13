@@ -1,21 +1,11 @@
 city_id,name,latitude,longitude,timezone
 provo,Provo UT,40.2338,-111.6585,America/Denver
 salt_lake_city,Salt Lake City UT,40.7608,-111.8910,America/Denver
-phoenix,Phoenix AZ,33.4484,-112.0740,America/Phoenix
 seattle,Seattle WA,47.6062,-122.3321,America/Los_Angeles
-miami,Miami FL,25.7617,-80.1918,America/New_York
 chicago,Chicago IL,41.8781,-87.6298,America/Chicago
-anchorage,Anchorage AK,61.2181,-149.9003,America/Anchorage
-honolulu,Honolulu HI,21.3069,-157.8583,Pacific/Honolulu
 new_york,New York NY,40.7128,-74.0060,America/New_York
-denver,Denver CO,39.7392,-104.9903,America/Denver
 london,London UK,51.5072,-0.1276,Europe/London
-reykjavik,Reykjavik IS,64.1466,-21.9426,Atlantic/Reykjavik
 cairo,Cairo EG,30.0444,31.2357,Africa/Cairo
-mumbai,Mumbai IN,19.0760,72.8777,Asia/Kolkata
-singapore,Singapore SG,1.3521,103.8198,Asia/Singapore
 tokyo,Tokyo JP,35.6762,139.6503,Asia/Tokyo
 sydney,Sydney AU,-33.8688,151.2093,Australia/Sydney
-sao_paulo,Sao Paulo BR,-23.5505,-46.6333,America/Sao_Paulo
-nairobi,Nairobi KE,-1.2921,36.8219,Africa/Nairobi
-moscow,Moscow RU,55.7558,37.6173,Europe/Moscow
+sao_paulo,São Paulo BR,-23.5505,-46.6333,America/Sao_Paulo

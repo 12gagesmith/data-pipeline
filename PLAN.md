@@ -58,7 +58,7 @@ flowchart LR
 | Sandbox: **no Data Transfer Service** (so no scheduled queries) | Any recurring SQL has to run inside the ingest job. |
 | GitHub `schedule` runs can be **delayed under load (especially at the top of the hour), and some may be dropped**. They only run on the default branch. In public repos they're disabled after 60 days without repo activity. | Schedule at an odd minute. The **watermark** logic (§6) backfills whatever a late or dropped run missed. The 60-day rule doesn't affect a 1–2 week project. |
 | GitHub Actions minutes: unlimited on public repos; 2,000/month free on private repos (each run rounds up to 1 min, so hourly ≈ 744 min/month) | Fits either way. With no payment method on file, GitHub stops runs rather than charging you. |
-| Open-Meteo free tier: 600/min, 5,000/hour, 10,000/day calls. A request over 2 weeks for one location, or with more than 10 variables, counts as several calls (1 year ≈ 26 calls). | Keep it to **10 variables or fewer**. Throttle the seed downloader and make it resumable. A seed of about 20 cities from 2000 onward takes roughly **2 days** of quota. |
+| Open-Meteo free tier: 600/min, 5,000/hour, 10,000/day calls. A request over 2 weeks for one location, or with more than 10 variables, counts as several calls (1 year ≈ 26 calls). | Keep it to **10 variables or fewer**. Throttle the seed downloader and make it resumable. The chosen seed (10 cities from 2000, about 700 calls per city) totals about **7,000 calls**. That fits under the daily limit and takes about **1.5–2 hours** at the hourly limit. |
 | Open-Meteo archive (ERA5) **lags about 5 days** | End the seed at about today − 7 days. The watermark logic fills the gap automatically. |
 
 ---
@@ -80,11 +80,12 @@ flowchart LR
   - **Fallback: service account JSON key** stored only as the GitHub Actions secret `GCP_SA_KEY`. Never commit it, and delete the key at teardown.
 - *Alternative considered:* Google Apps Script time-driven triggers. They're free, need no billing, run as you (so no keys), and stay all-Google. Rejected because it means rewriting the ingest code in Apps Script JavaScript, and Apps Script isn't one of the assignment's listed options.
 
-### Decision 2 — Seed scope (proposal, adjust freely)
+### Decision 2 — Seed scope
 
-- **Cities (~20):** a spread of climates. For example: Provo, Salt Lake City, Phoenix, Seattle, Miami, Chicago, Anchorage, Honolulu, New York, Denver, London, Reykjavík, Cairo, Mumbai, Singapore, Tokyo, Sydney, São Paulo, Nairobi, Moscow.
-- **Range:** 2000-01-01 → seed end (about today − 7 days). That's about 26 years.
-- **Size:** 20 × 26 yr × 8,766 h ≈ **4.5M rows**, about 0.7 GB in BigQuery. That's about 7% of the sandbox cap.
+- **Cities (10):** Provo, Salt Lake City, Seattle, Chicago, New York, London, Cairo, Tokyo, Sydney, São Paulo. They're listed in `config/cities.csv`.
+- **Range:** 2000-01-01 → seed end (about today − 7 days). That's about 26.9 years, or about 9,800 days.
+- **Size:** 10 × ~9,800 days × 24 h ≈ **2.35M rows**, under 0.5 GB in BigQuery. That's about 4% of the sandbox cap.
+- **API cost:** about 700 weighted calls per city, about 7,000 in total. That's under the 10,000/day limit, so the seed finishes in one sitting.
 - **Variables (exactly 10, all valid in both the archive and forecast APIs):**
   `temperature_2m, relative_humidity_2m, dew_point_2m, apparent_temperature, precipitation, pressure_msl, cloud_cover, wind_speed_10m, wind_direction_10m, weather_code`
 - **Units/time:** `timezone=GMT`, stored as UTC `TIMESTAMP`. Use the API's default metric units.
@@ -125,7 +126,7 @@ WHERE rn = 1
 ```
 Overlapping fetches land as duplicate raw rows. The view keeps exactly one row per `(city_id, ts)`. Reanalysis (archive) wins over forecast-model data, and otherwise the newest load wins.
 
-**`v_today_vs_normal`**: last 24 hours of live data joined to a climatology from the seed. The climatology is the average temperature for the same city, the same hour of day, and the same day of year ±3 days, over 2000 → seed end. It feeds the demo query "how does today compare to the 25-year average?"
+**`v_today_vs_normal`**: last 24 hours of live data joined to a climatology from the seed. The climatology is the average temperature for the same city, the same hour of day, and the same day of year ±3 days, over 2000 → seed end. It feeds the demo query "how does today compare to the 26-year average?"
 
 ---
 
@@ -171,7 +172,7 @@ data-pipeline/
    - **If step 3 or 4 is refused because the project has no billing:** create a key for `ingest-gha` instead, paste it into the GitHub secret `GCP_SA_KEY`, and delete the local copy.
 5. CI smoke test: push the workflow and trigger it with `workflow_dispatch`. Confirm it authenticates and loads rows. **This is the main risk check.**
 
-### Phase 2 — Historical seed (~2 days wall clock, mostly unattended)
+### Phase 2 — Historical seed (~1.5–2 hours of downloading, unattended)
 1. `download_archive.py`:
    - Sends one request per city per year (about 26 weighted calls each).
    - Sleeps to stay under about 4,500 calls/hour and 9,500/day.
@@ -243,7 +244,7 @@ After pushing, trigger one manual run. Check that `ingest_log` has a row and the
    - **Heartbeat:** bar chart of `rows_loaded` per run over time, from `ingest_log`.
    - **Scorecards:** latest observation `ts`, hours since the last `ok` run, total distinct rows.
    - **Growth:** cumulative distinct rows by `ingested_at` date.
-   - **Today vs normal:** last 7 days of temperature per city against the 25-year same-date mean, plus an anomaly table.
+   - **Today vs normal:** last 7 days of temperature per city against the 26-year same-date mean, plus an anomaly table.
 
 ### Phase 5 — Write-up, demo, follow-up (~2 hrs, then 1 week of waiting)
 1. Let the workflow run **at least 24 hours** before recording, so the charts show many unattended runs. The Actions tab doubles as a run history.
