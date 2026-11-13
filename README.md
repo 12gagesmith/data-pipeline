@@ -29,7 +29,9 @@ python -m scripts.check_setup
 | `seed/download_archive.py` | One-time, throttled, resumable download of the archive to `data/raw/archive/` |
 | `seed/build_parquet.py` | Saved JSON → one validated Parquet file per city in `data/seed/` |
 | `seed/load_seed.py` | One BigQuery load job per city, skips cities already loaded, verifies counts |
+| `ingest/run.py` | The hourly job: watermark, fetch, one load job, log the run, keep tables from expiring |
 | `infra/setup_gcp.sh` | Service account, IAM, and keyless GitHub → Google sign-in (Workload Identity Federation) |
+| `.github/workflows/ingest.yml` | Runs `ingest/run.py` at 23 minutes past every hour (UTC), or on demand |
 | `.github/workflows/smoke-test.yml` | Runs the smoke test in GitHub Actions on demand |
 
 ## Historical seed (done 2026-11-12)
@@ -42,7 +44,7 @@ python -m scripts.check_setup
 | Download | 270 requests (one per city-year), about 7,000 weighted Open-Meteo calls, 64 min, no rate-limit errors |
 | On disk | 29 MB of raw gzipped JSON in `data/raw/archive/`, 37 MB of Parquet in `data/seed/` (both gitignored) |
 | In BigQuery | `hourly_raw` holds 283 MB, about 3% of the sandbox's 10 GB cap |
-| Expires | Sandbox tables are deleted after 60 days. `hourly_raw` expires **2027-01-12** |
+| Expires | Sandbox tables are deleted 60 days after they're created, but the hourly job moves every table's expiry back out to 59 days ahead once a day. Once the workflow stops, the data expires 59 days later |
 
 To redo it from scratch, run these from the repo root. Each step skips work that's already done:
 
@@ -50,6 +52,23 @@ To redo it from scratch, run these from the repo root. Each step skips work that
 python -m seed.download_archive   # about an hour, throttled; resumable
 python -m seed.build_parquet      # validates and writes data/seed/*.parquet
 python -m seed.load_seed          # one load job per city, then verifies counts
+```
+
+## Hourly job (since 2026-11-13)
+
+GitHub Actions runs [ingest/run.py](ingest/run.py) at 23 minutes past every hour (UTC). Each run:
+
+1. Finds the newest hour stored for each city (the **watermark**).
+2. Fetches from 3 hours before that up to the current hour from Open-Meteo's forecast API, one request per city.
+3. Appends all the rows to `hourly_raw` in one load job. `v_hourly` hides the overlapping copies.
+4. Writes one row to `ingest_log`: `ok`, `partial` (some cities failed), or `error` (the run fails and GitHub emails you).
+5. About once a day, moves every table's sandbox expiry back out to 59 days.
+
+A late, skipped, or failed run needs no action: the next run starts from the watermark and fills the gap.
+
+```bash
+python -m ingest.run --dry-run   # show what a run would fetch; writes nothing
+gh workflow run ingest.yml       # trigger a real run in GitHub Actions
 ```
 
 ## Write-up

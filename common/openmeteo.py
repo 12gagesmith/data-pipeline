@@ -88,6 +88,28 @@ def fetch_archive(city: City, start: date, end: date) -> dict:
     )
 
 
+def fetch_forecast(city: City, start: datetime, end: datetime) -> dict:
+    """Recent hourly data for one city, from hour `start` to hour `end` inclusive.
+
+    The forecast API serves about the last 92 days (start_hour earlier than
+    that is rejected with a 400) plus the days ahead. Because `end` is the
+    current hour, no future hours come back. A window under 2 weeks counts as
+    1 API call.
+    """
+    fmt = "%Y-%m-%dT%H:%M"
+    return _get_json(
+        FORECAST_URL,
+        {
+            "latitude": city.latitude,
+            "longitude": city.longitude,
+            "start_hour": start.astimezone(timezone.utc).strftime(fmt),
+            "end_hour": end.astimezone(timezone.utc).strftime(fmt),
+            "hourly": ",".join(HOURLY_VARIABLES),
+            "timezone": "GMT",
+        },
+    )
+
+
 def _bq_timestamp(dt: datetime) -> str:
     """Format a datetime the way BigQuery's JSON loader expects (UTC offset)."""
     return dt.astimezone(timezone.utc).isoformat(sep=" ")

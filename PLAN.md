@@ -24,7 +24,7 @@ flowchart LR
   end
 
   subgraph GH["GitHub Actions"]
-    S[schedule: cron hourly] --> J[ingest job<br/>python ingest/run.py]
+    S[schedule: cron hourly] --> J[ingest job<br/>python -m ingest.run]
   end
 
   J -->|GET recent hours| O[Open-Meteo<br/>Forecast API]
@@ -53,7 +53,7 @@ flowchart LR
 |---|---|
 | Sandbox: **no streaming inserts** | Never call `insert_rows_json` / `tabledata.insertAll`. All writes are **load jobs** (`load_table_from_json`, `load_table_from_file`). |
 | Sandbox: **no DML** (no `INSERT`/`MERGE`/`UPDATE`/`DELETE`) | You can't upsert. The raw table stays append-only and **dedup happens in a view**. |
-| Sandbox: tables, views, partitions **expire after 60 days** | **Don't partition by observation date.** A 1990s partition is already past 60 days and would be dropped right away. Use an unpartitioned table **clustered** by `(city_id, ts)`. The 60-day table lifetime easily covers the one-week follow-up. |
+| Sandbox: tables, views, partitions **expire after 60 days** | **Don't partition by observation date.** A 1990s partition is already past 60 days and would be dropped right away. Use an unpartitioned table **clustered** by `(city_id, ts)`. The expiry date can be moved again, up to 60 days ahead (tested; further out is refused), so the hourly job pushes every table and view back out to 59 days about once a day. Nothing expires while the pipeline runs. |
 | Sandbox: **10 GiB lifetime storage**, not refunded when you delete data | Test with a tiny sample, then load the full seed **once**. Don't load the full seed over and over while iterating. |
 | Sandbox: **no Data Transfer Service** (so no scheduled queries) | Any recurring SQL has to run inside the ingest job. |
 | GitHub `schedule` runs can be **delayed under load (especially at the top of the hour), and some may be dropped**. They only run on the default branch. In public repos they're disabled after 60 days without repo activity. | Schedule at an odd minute. The **watermark** logic (§6) backfills whatever a late or dropped run missed. The 60-day rule doesn't affect a 1–2 week project. |
@@ -136,13 +136,17 @@ Overlapping fetches land as duplicate raw rows. The view keeps exactly one row p
 data-pipeline/
   PLAN.md
   README.md                  # write-up: choices, idempotency, gaps, secrets, cost
-  .github/workflows/ingest.yml
+  .github/workflows/ingest.yml      # hourly schedule + manual trigger
+  .github/workflows/smoke-test.yml  # manual end-to-end check
+  requirements.txt           # what the hourly job needs (kept small)
+  requirements-seed.txt      # + pyarrow, for the one-time seed on your laptop
   config/cities.csv
-  seed/download_archive.py   # throttled, resumable; writes data/raw/{city}/{year}.json
+  common/                    # settings, BigQuery helpers, Open-Meteo client
+  seed/download_archive.py   # throttled, resumable; writes data/raw/archive/{city}/{year}.json.gz
   seed/build_parquet.py      # raw JSON → data/seed/{city}.parquet
   seed/load_seed.py          # one BigQuery load job per city file
   ingest/run.py              # hourly ingest script (run by GitHub Actions)
-  ingest/requirements.txt
+  scripts/                   # check_setup, setup_bigquery, smoke_test
   sql/01_tables.sql
   sql/02_views.sql
   infra/setup_gcp.sh         # gcloud: service account, IAM, Workload Identity Federation
@@ -185,56 +189,31 @@ data-pipeline/
 
 ### Phase 3 — Live trickle (~half a day)
 `ingest/run.py` logic on each run:
-1. **Watermark:** `SELECT city_id, MAX(ts) FROM hourly_raw GROUP BY city_id`. This scans about 90 MB per run, about 65 GB/month, well inside the free 1 TB.
-2. For each city: `start = max_ts − 3h` (deliberate overlap), `end = current UTC hour`, capped at 92 days back (the forecast API limit). Call `api.open-meteo.com/v1/forecast` with `start_hour`/`end_hour`, the same 10 hourly variables, and `timezone=GMT`. Drop any rows after the current hour.
-3. Load all rows with one load job (`WRITE_APPEND`, explicit schema), tagged `source='forecast'` and `run_id` = the GitHub run ID.
-4. Append one row to `ingest_log`.
-5. Error handling:
+1. **Watermark:** `SELECT city_id, MAX(ts) FROM hourly_raw GROUP BY city_id`. It's billed about 41 MB per run, about 30 GB/month, 3% of the free 1 TB. (Adding a `ts >= now − 92 days` filter was tested and doesn't lower that, so the query stays simple.)
+2. For each city: `start = max_ts − 3h` (deliberate overlap), `end = current UTC hour`, capped at 92 days back. Call `api.open-meteo.com/v1/forecast` with `start_hour`/`end_hour`, the same 10 hourly variables, and `timezone=GMT`. **Tested:** a `start_hour` more than about 93 days back is rejected with a 400. Because `end_hour` is the current hour, no future hours come back.
+3. Load all rows with one load job (`WRITE_APPEND`, schema taken from the table), tagged `source='forecast'` and `run_id` = `gha-<run id>-<attempt>`.
+4. Append one row to `ingest_log`, and write a per-city table to the GitHub run page (the step summary).
+5. **Keep-alive:** about once a day, move every table and view's expiry to 59 days ahead (see §2).
+6. Error handling:
    - Use HTTP timeouts of 30 s, with in-script retries and backoff on 429/5xx.
-   - A city that fails → `partial` status, and the script exits 0.
-   - All cities fail → write an `error` log row and exit 1, so GitHub marks the run failed and emails you.
+   - Some cities fail → the rest still load, `partial` status, a warning on the run page, and the script exits 0. Their watermarks don't move, so the next run fetches their missing hours.
+   - All cities fail, or BigQuery rejects the load → write an `error` log row and exit 1, so GitHub marks the run failed and emails you.
    - GitHub doesn't retry scheduled runs. The next run's watermark covers the gap instead.
 
 Why a watermark instead of a fixed window:
 - The **first run automatically bridges the seed → trickle gap.**
 - Any outage (the API down at 3 a.m., a late or dropped GitHub run) is **backfilled on the next successful run** without you doing anything.
-- A run that finds nothing new loads 0 to 3 overlap rows per city. That's normal, and the view dedups it.
+- A run that finds nothing new re-loads the 3 overlap hours plus the current hour (4–5 rows per city). That's normal, and the view dedups it. It also means each hour is fetched a few times as the forecast model settles, and the newest copy wins.
 
-`.github/workflows/ingest.yml` (sketch; pin to current major versions at build time):
-```yaml
-name: hourly-ingest
-on:
-  schedule:
-    - cron: "23 * * * *"
-  workflow_dispatch:
-concurrency:
-  group: ingest
-  cancel-in-progress: false
-permissions:
-  contents: read
-  id-token: write          # needed for Workload Identity Federation
-jobs:
-  ingest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-      - run: pip install -r ingest/requirements.txt
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.INGEST_SA }}
-          # fallback instead of the two lines above:
-          # credentials_json: ${{ secrets.GCP_SA_KEY }}
-      - run: python ingest/run.py
-        env:
-          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
-          DATASET: weather
-```
+`.github/workflows/ingest.yml`: cron `23 * * * *` plus `workflow_dispatch`, concurrency group `ingest` (a new run waits rather than cancelling one in progress), keyless sign-in, then `python -m ingest.run`. It installs only `requirements.txt`.
+
+**Tested before the first real run**, on throwaway `_test_` tables that were then deleted:
+- On empty tables, the job backfilled 92 days (10 × 2,209 rows).
+- A second run in the same hour fetched only the 4 overlap hours, and the view still showed each hour once.
+- The expiry refresh worked on a table and on a view.
+- A simulated outage for two cities logged `partial`, loaded the other eight, and exited 0.
+- A simulated outage for every city logged `error` and exited 1.
+
 After pushing, trigger one manual run. Check that `ingest_log` has a row and the seed gap is filled.
 
 ### Phase 4 — Looker Studio (~2 hrs)
@@ -261,7 +240,7 @@ After pushing, trigger one manual run. Check that `ingest_log` has a row and the
 5. Teardown afterward:
    - Disable the workflow.
    - Delete the service account key if you used one, or the WIF pool.
-   - The sandbox data expires on its own after 60 days. Note that date in the README.
+   - The sandbox data expires on its own 59 days after the last hourly run (the keep-alive stops with the workflow). No manual deletion needed.
 
 ---
 

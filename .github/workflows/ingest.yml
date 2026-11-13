@@ -1,0 +1,50 @@
+# The hourly pipeline: Open-Meteo forecast API -> BigQuery, no human involved.
+#
+# GitHub's scheduler starts it at 23 minutes past every hour (UTC). The odd
+# minute avoids the top-of-the-hour rush, when GitHub delays or drops the most
+# scheduled runs. A late or skipped run is harmless: the next one starts from
+# the newest hour actually stored (see ingest/run.py).
+#
+# Run it by hand from the Actions tab ("Run workflow") or with:
+#   gh workflow run ingest.yml
+name: hourly-ingest
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+# Never two ingests at once. If one is still running when the next is due,
+# the new one waits instead of cancelling it.
+concurrency:
+  group: ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # lets the job request a GitHub OIDC token for Workload Identity Federation
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Exchanges GitHub's OIDC token for short-lived Google credentials for
+      # the ingest-gha service account. No key file exists anywhere.
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.INGEST_SA }}
+
+      - run: python -m ingest.run
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
