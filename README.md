@@ -56,7 +56,7 @@ python -m seed.load_seed          # one load job per city, then verifies counts
 
 ## Hourly job (since 2026-11-13)
 
-GitHub Actions runs [ingest/run.py](ingest/run.py) at 23 minutes past every hour (UTC). Each run:
+GitHub Actions is scheduled to run [ingest/run.py](ingest/run.py) at 23 minutes past every hour (UTC). In practice, GitHub starts only some of those runs: on the first day, 2 of about 15, each 10–19 minutes late. That's accepted on purpose. Each run that does start backfills everything since the last one, so the data stays complete but can be several hours behind (up to 9 hours on the first day). Each run:
 
 1. Finds the newest hour stored for each city (the **watermark**).
 2. Fetches from 3 hours before that up to the current hour from Open-Meteo's forecast API, one request per city.
