@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Local settings (project ID, dataset). Not secret, but machine-specific.
+.env
+
+# Raw and seed data: downloaded once, kept on disk, never committed.
+data/
+
+# Credentials: never commit a key file. Ignoring all JSON is a safety net
+# for service account keys; un-ignore specific paths if we ever need JSON config.
+*.json
+credentials*
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
