@@ -7,6 +7,7 @@ trickle) return the same JSON shape, so one converter serves both.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -16,6 +17,11 @@ from common.settings import HOURLY_VARIABLES, City
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+# The same recent hourly data, served from a different machine on a different
+# hosting provider. Used when api.open-meteo.com can't be reached: on about
+# half of the first GitHub runs, new connections to it stalled for minutes.
+FORECAST_FALLBACK_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+_forecast_urls = [FORECAST_URL, FORECAST_FALLBACK_URL]  # first one is tried first
 # (connect, read) timeouts in seconds. A healthy connection opens in well
 # under a second, so 10 s means the network path is stuck and it's better to
 # retry on a fresh connection. Reads get longer: a year of archive data takes
@@ -128,19 +134,39 @@ def fetch_forecast(city: City, start: datetime, end: datetime) -> dict:
     that is rejected with a 400) plus the days ahead. Because `end` is the
     current hour, no future hours come back. A window under 2 weeks counts as
     1 API call.
+
+    If the host can't be reached (a network error after all retries), the same
+    request goes to the fallback host. Whichever host works is tried first for
+    the rest of the run. An error response from Open-Meteo itself (a bad
+    request or a rate limit) is raised as-is, since the other host would
+    answer the same way.
     """
     fmt = "%Y-%m-%dT%H:%M"
-    return _get_json(
-        FORECAST_URL,
-        {
-            "latitude": city.latitude,
-            "longitude": city.longitude,
-            "start_hour": start.astimezone(timezone.utc).strftime(fmt),
-            "end_hour": end.astimezone(timezone.utc).strftime(fmt),
-            "hourly": ",".join(HOURLY_VARIABLES),
-            "timezone": "GMT",
-        },
-    )
+    params = {
+        "latitude": city.latitude,
+        "longitude": city.longitude,
+        "start_hour": start.astimezone(timezone.utc).strftime(fmt),
+        "end_hour": end.astimezone(timezone.utc).strftime(fmt),
+        "hourly": ",".join(HOURLY_VARIABLES),
+        "timezone": "GMT",
+    }
+    network_error: requests.RequestException | None = None
+    for url in list(_forecast_urls):
+        try:
+            payload = _get_json(url, params)
+        except requests.RequestException as exc:
+            network_error = exc
+            continue
+        if url != _forecast_urls[0]:
+            _forecast_urls.remove(url)
+            _forecast_urls.insert(0, url)
+        return payload
+    raise network_error
+
+
+def forecast_host() -> str:
+    """The host fetch_forecast tries first (after a success, the one that answered)."""
+    return urlparse(_forecast_urls[0]).hostname
 
 
 def _bq_timestamp(dt: datetime) -> str:

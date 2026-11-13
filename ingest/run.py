@@ -26,9 +26,12 @@ in by the next successful run, because each run starts from what's actually
 stored. The very first run fills the gap between the seed's end and now.
 
 Failure rules:
-- A city that fails gets one more try at the end of the run. The first
-  connections from a fresh GitHub runner sometimes stall for a couple of
-  minutes and then recover, so the retry usually works.
+- Network trouble: on about half of the first GitHub runs, new connections to
+  api.open-meteo.com stalled for minutes (other runs, and every test from a
+  laptop, were instant). So a city that can't reach it is fetched from
+  historical-forecast-api.open-meteo.com instead: the same data from a
+  different machine on a different hosting provider. A city that still fails
+  gets one more try at the end of the run.
 - Some cities still fail: the rest are still loaded, the status is 'partial', and
   the run exits 0. The failed cities' watermarks don't move, so the next run
   fetches their missing hours.
@@ -45,11 +48,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import sys
 import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 from google.cloud import bigquery
 
@@ -74,6 +79,7 @@ class CityResult:
     end: datetime
     rows: list[dict]
     error: str | None = None
+    host: str | None = None  # which Open-Meteo host answered
 
 
 def make_run_id() -> str:
@@ -88,6 +94,22 @@ def triggered_by() -> str:
     if not event:
         return "local"
     return {"schedule": "scheduled", "workflow_dispatch": "manual"}.get(event, event)
+
+
+def via(r: CityResult) -> str:
+    """' via <host>' when a city was served by the fallback host, else ''."""
+    primary = urlparse(openmeteo.FORECAST_URL).hostname
+    return f"  via {r.host}" if r.host and r.host != primary else ""
+
+
+def resolved_ips(url: str) -> str:
+    """The addresses a hostname resolves to right now, for the run log."""
+    host = urlparse(url).hostname
+    try:
+        ips = sorted({info[4][0] for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)})
+    except OSError as exc:
+        return f"{host}: DNS lookup failed ({exc})"
+    return f"{host} -> {', '.join(ips)}"
 
 
 def annotate(level: str, message: str) -> None:
@@ -118,7 +140,7 @@ def fetch_city(city: City, start: datetime, end: datetime, run_id: str, ingested
         rows = openmeteo.to_rows(
             city.city_id, payload, source="forecast", run_id=run_id, ingested_at=ingested_at
         )
-        return CityResult(city, start, end, rows)
+        return CityResult(city, start, end, rows, host=openmeteo.forecast_host())
     except Exception as exc:  # one bad city must not stop the others
         return CityResult(city, start, end, [], openmeteo.describe_error(exc)[:300])
 
@@ -154,7 +176,7 @@ def write_step_summary(run_id: str, status: str, results: list[CityResult], rows
         "|---|---|---:|---|",
         *[
             f"| {r.city.city_id} | {r.start:%Y-%m-%d %H:%M} to {r.end:%Y-%m-%d %H:%M} "
-            f"| {len(r.rows)} | {'ok' if r.error is None else r.error} |"
+            f"| {len(r.rows)} | {'ok' + via(r) if r.error is None else r.error} |"
             for r in results
         ],
     ]
@@ -180,7 +202,8 @@ def main() -> int:
 
     # 1-3. Watermark, window, fetch.
     marks, billed = get_watermarks(client, raw)
-    print(f"Watermark query billed {billed / 1e6:.1f} MB\n")
+    print(f"Watermark query billed {billed / 1e6:.1f} MB")
+    print(f"DNS: {resolved_ips(openmeteo.FORECAST_URL)}\n")
     cities = settings.load_cities()
     by_city: dict[str, CityResult] = {}
     deadline = time.monotonic() + FETCH_BUDGET_SECONDS
@@ -198,7 +221,7 @@ def main() -> int:
             else:
                 r = fetch_city(city, start, end, run_id, started_at)
             by_city[city.city_id] = r
-            outcome = f"{len(r.rows):5} rows" if r.error is None else f"FAILED: {r.error}"
+            outcome = f"{len(r.rows):5} rows{via(r)}" if r.error is None else f"FAILED: {r.error}"
             print(f"  {city.city_id:15} {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}  {outcome}", flush=True)
     results = [by_city[c.city_id] for c in cities]
 
