@@ -79,6 +79,14 @@ def make_run_id() -> str:
     return f"local-{uuid.uuid4().hex[:8]}"
 
 
+def triggered_by() -> str:
+    """'scheduled' (GitHub's cron), 'manual' (Run workflow or gh workflow run), or 'local'."""
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if not event:
+        return "local"
+    return {"schedule": "scheduled", "workflow_dispatch": "manual"}.get(event, event)
+
+
 def annotate(level: str, message: str) -> None:
     """Print a warning/error. In GitHub Actions it also shows on the run page."""
     if os.environ.get("GITHUB_ACTIONS"):
@@ -135,7 +143,7 @@ def write_step_summary(run_id: str, status: str, results: list[CityResult], rows
         return
     ok = sum(r.error is None for r in results)
     lines = [
-        f"### Ingest `{run_id}`: {status}",
+        f"### Ingest `{run_id}` ({triggered_by()}): {status}",
         f"Loaded **{rows_loaded:,}** rows for **{ok}/{len(results)}** cities, up to "
         f"{now:%Y-%m-%d %H:%M} UTC. The watermark query was billed {billed / 1e6:.1f} MB.",
         "",
@@ -163,7 +171,7 @@ def main() -> int:
     client = bq.get_client()
     raw = bq.table_id("hourly_raw", args.prefix)
 
-    print(f"Ingest {run_id}: up to {now:%Y-%m-%d %H:%M} UTC into {raw}")
+    print(f"Ingest {run_id} ({triggered_by()}): up to {now:%Y-%m-%d %H:%M} UTC into {raw}")
     if args.dry_run:
         print("Dry run: nothing will be written")
 
@@ -215,6 +223,7 @@ def main() -> int:
                 "cities_failed": len(results) - len(ok),
                 "rows_loaded": rows_loaded,
                 "error_message": "; ".join(errors)[:1000] or None,
+                "triggered_by": triggered_by(),
             }
         ],
     )

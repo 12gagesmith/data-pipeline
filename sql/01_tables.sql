@@ -48,3 +48,7 @@ CREATE TABLE IF NOT EXISTS `{project}.{dataset}.{prefix}ingest_log` (
   rows_loaded   INT64,
   error_message STRING
 );
+
+-- Added in Phase 4: how the run started (scheduled, manual, or local).
+-- An ALTER instead of a new column in the CREATE above, so the existing table gets it too.
+ALTER TABLE `{project}.{dataset}.{prefix}ingest_log` ADD COLUMN IF NOT EXISTS triggered_by STRING;
