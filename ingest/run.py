@@ -31,6 +31,11 @@ Failure rules:
   fetches their missing hours.
 - Every city fails, or BigQuery rejects the load: the status is 'error' and the
   run exits 1, so GitHub marks it failed and emails you.
+- Slow network: after 4 minutes the run stops starting new fetches and marks
+  the remaining cities as skipped, so it always loads and logs what it has
+  well before GitHub's timeout kills it. The skipped cities catch up next run.
+  (The first real run hit exactly this: connections to Open-Meteo stalled for
+  a few minutes and one city timed out.)
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -52,6 +58,10 @@ OVERLAP = timedelta(hours=3)
 MAX_LOOKBACK = timedelta(days=92)  # the forecast API rejects older start hours
 EXPIRY_TARGET = timedelta(days=59)  # the sandbox allows at most 60 days ahead
 EXPIRY_REFRESH_BELOW = timedelta(days=58)  # so each table is refreshed about once a day
+# No new fetches after this. One fetch already in flight can take about 4 more
+# minutes in the worst case (5 tries x 40 s timeouts plus backoff), which
+# still ends well inside the workflow's 15-minute timeout.
+FETCH_BUDGET_SECONDS = 4 * 60
 
 
 @dataclass
@@ -99,7 +109,7 @@ def fetch_city(city: City, start: datetime, end: datetime, run_id: str, ingested
         )
         return CityResult(city, start, end, rows)
     except Exception as exc:  # one bad city must not stop the others
-        return CityResult(city, start, end, [], f"{type(exc).__name__}: {exc}"[:300])
+        return CityResult(city, start, end, [], openmeteo.describe_error(exc)[:300])
 
 
 def keep_alive(client: bigquery.Client, prefix: str, now: datetime) -> list[str]:
@@ -161,9 +171,13 @@ def main() -> int:
     marks, billed = get_watermarks(client, raw)
     print(f"Watermark query billed {billed / 1e6:.1f} MB\n")
     results = []
+    deadline = time.monotonic() + FETCH_BUDGET_SECONDS
     for city in settings.load_cities():
         start, end = window_for(marks.get(city.city_id), now)
-        r = fetch_city(city, start, end, run_id, started_at)
+        if time.monotonic() > deadline:
+            r = CityResult(city, start, end, [], "skipped: out of time this run")
+        else:
+            r = fetch_city(city, start, end, run_id, started_at)
         results.append(r)
         outcome = f"{len(r.rows):5} rows" if r.error is None else f"FAILED: {r.error}"
         print(f"  {city.city_id:15} {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}  {outcome}", flush=True)

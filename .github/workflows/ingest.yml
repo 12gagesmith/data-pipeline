@@ -27,7 +27,9 @@ permissions:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # ingest/run.py stops starting new fetches after 4 minutes, so a normal
+    # run takes under a minute and even a stalled network leaves headroom.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -48,3 +50,4 @@ jobs:
       - run: python -m ingest.run
         env:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          PYTHONUNBUFFERED: "1" # print each line as it happens, so log timestamps are real

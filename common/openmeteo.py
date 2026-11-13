@@ -16,13 +16,31 @@ from common.settings import HOURLY_VARIABLES, City
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-TIMEOUT_SECONDS = 30
+# (connect, read) timeouts in seconds. A healthy connection opens in well
+# under a second, so 10 s means the network path is stuck and it's better to
+# retry on a fresh connection. Reads get longer: a year of archive data takes
+# a few seconds to generate.
+TIMEOUT = (10, 30)
+MAX_RETRY_AFTER_SECONDS = 60
+
+
+class _Retry(Retry):
+    """urllib3's Retry, except a Retry-After header can't make it sleep over 60 s.
+
+    Plain Retry caps its own backoff but sleeps for whatever Retry-After asks,
+    with no upper limit. The hourly job only has a few minutes, so a longer
+    wait is better left to the next run (or the seed's own 429 handling).
+    """
+
+    def get_retry_after(self, response):
+        seconds = super().get_retry_after(response)
+        return None if seconds is None else min(seconds, MAX_RETRY_AFTER_SECONDS)
 
 
 def _make_session() -> requests.Session:
-    # Retry rate limits (429) and server errors with exponential backoff
-    # (about 2s, 4s, 8s, 16s), honoring Retry-After when the API sends it.
-    retry = Retry(
+    # Retry connection failures, rate limits (429), and server errors up to 4
+    # times with exponential backoff (about 4s, 8s, 16s between later tries).
+    retry = _Retry(
         total=4,
         backoff_factor=2,
         status_forcelist=(429, 500, 502, 503, 504),
@@ -48,6 +66,21 @@ class OpenMeteoError(RuntimeError):
         self.reason = reason
 
 
+def describe_error(exc: Exception) -> str:
+    """One line saying why a request failed, without the long request URL.
+
+    requests hides the real cause (a connect timeout, a dropped connection)
+    inside urllib3's MaxRetryError, whose message is mostly the URL. That's
+    what made the first hourly run's log say nothing useful.
+    """
+    if isinstance(exc, requests.RequestException) and exc.args:
+        inner = exc.args[0]
+        inner = getattr(inner, "reason", None) or inner  # MaxRetryError -> the real cause
+        if isinstance(inner, BaseException) and inner.args:
+            return f"{type(inner).__name__}: {inner.args[-1]}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def request_cost(days: int, n_variables: int = len(HOURLY_VARIABLES)) -> float:
     """How many API calls Open-Meteo counts a request as (fractional).
 
@@ -58,7 +91,7 @@ def request_cost(days: int, n_variables: int = len(HOURLY_VARIABLES)) -> float:
 
 
 def _get_json(url: str, params: dict) -> dict:
-    resp = _session.get(url, params=params, timeout=TIMEOUT_SECONDS)
+    resp = _session.get(url, params=params, timeout=TIMEOUT)
     if not resp.ok:
         # Open-Meteo puts the useful explanation in {"error": true, "reason": "..."}
         try:

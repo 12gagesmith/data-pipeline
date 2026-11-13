@@ -195,7 +195,8 @@ data-pipeline/
 4. Append one row to `ingest_log`, and write a per-city table to the GitHub run page (the step summary).
 5. **Keep-alive:** about once a day, move every table and view's expiry to 59 days ahead (see §2).
 6. Error handling:
-   - Use HTTP timeouts of 30 s, with in-script retries and backoff on 429/5xx.
+   - HTTP timeouts are 10 s to connect and 30 s to read. In-script retries with backoff cover connection errors, 429, and 5xx. A server's `Retry-After` is honored up to 60 s; urllib3 alone would sleep as long as it says.
+   - After 4 minutes the run stops starting new fetches. The remaining cities are marked skipped and caught up next run, so the run always loads and logs well before the workflow's 15-minute timeout.
    - Some cities fail → the rest still load, `partial` status, a warning on the run page, and the script exits 0. Their watermarks don't move, so the next run fetches their missing hours.
    - All cities fail, or BigQuery rejects the load → write an `error` log row and exit 1, so GitHub marks the run failed and emails you.
    - GitHub doesn't retry scheduled runs. The next run's watermark covers the gap instead.
@@ -205,7 +206,7 @@ Why a watermark instead of a fixed window:
 - Any outage (the API down at 3 a.m., a late or dropped GitHub run) is **backfilled on the next successful run** without you doing anything.
 - A run that finds nothing new re-loads the 3 overlap hours plus the current hour (4–5 rows per city). That's normal, and the view dedups it. It also means each hour is fetched a few times as the forecast model settles, and the newest copy wins.
 
-`.github/workflows/ingest.yml`: cron `23 * * * *` plus `workflow_dispatch`, concurrency group `ingest` (a new run waits rather than cancelling one in progress), keyless sign-in, then `python -m ingest.run`. It installs only `requirements.txt`.
+`.github/workflows/ingest.yml`: cron `23 * * * *` plus `workflow_dispatch`, concurrency group `ingest` (a new run waits rather than cancelling one in progress), keyless sign-in, then `python -m ingest.run` with unbuffered output. It installs only `requirements.txt` and has a 15-minute timeout.
 
 **Tested before the first real run**, on throwaway `_test_` tables that were then deleted:
 - On empty tables, the job backfilled 92 days (10 × 2,209 rows).
@@ -213,8 +214,11 @@ Why a watermark instead of a fixed window:
 - The expiry refresh worked on a table and on a view.
 - A simulated outage for two cities logged `partial`, loaded the other eight, and exited 0.
 - A simulated outage for every city logged `error` and exited 1.
+- A simulated slow network ran out of time after two cities, loaded them, skipped the other eight, and logged `partial`.
 
 After pushing, trigger one manual run. Check that `ingest_log` has a row and the seed gap is filled.
+
+**First real run (2026-11-13, run 43385320853): `partial`.** Connections from the GitHub runner to `api.open-meteo.com` stalled for about 5 minutes. Provo ran out of retries; Salt Lake City got through on its last try, and the other eight then reused that connection. So 9 cities loaded 1,404 rows, Provo's watermark stayed put, and the run took 6 of its 10 allowed minutes. The error message was also cut off before the real cause. That led to the short connect timeout, the 4-minute budget, the `Retry-After` cap, and readable error messages above.
 
 ### Phase 4 — Looker Studio (~2 hrs)
 1. Add BigQuery data sources in project `wx-pipeline`: `v_hourly`, `ingest_log`, `v_today_vs_normal`.
@@ -263,4 +267,5 @@ After pushing, trigger one manual run. Check that `ingest_log` has a row and the
 - Looker Studio caches data for 12 hours by default. Lower the freshness setting.
 - GitHub scheduled runs are often late, and the schedule only runs from the default branch. Don't judge liveness by exact minute; the heartbeat chart should show about 24 runs a day.
 - Archive (ERA5 reanalysis) and forecast-model values differ slightly at the seam. The `source` column plus the archive-first dedup handles it. Mention this in the write-up.
+- New connections from GitHub's runners to Open-Meteo can stall for minutes. Keep the connect timeout short and the run time-boxed, so a bad network costs one partial run instead of a killed one with no log row.
 - Keep every BigQuery dataset in the same location (`US`).
