@@ -1,0 +1,4 @@
+# Extra packages for the one-time seed (run on your laptop only).
+# Kept separate so the hourly GitHub Actions job stays small and fast.
+-r requirements.txt
+pyarrow==26.0.1

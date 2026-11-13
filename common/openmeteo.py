@@ -39,6 +39,24 @@ def _make_session() -> requests.Session:
 _session = _make_session()
 
 
+class OpenMeteoError(RuntimeError):
+    """An error response from Open-Meteo, with its HTTP status and reason."""
+
+    def __init__(self, status: int, reason: str):
+        super().__init__(f"Open-Meteo {status}: {reason}")
+        self.status = status
+        self.reason = reason
+
+
+def request_cost(days: int, n_variables: int = len(HOURLY_VARIABLES)) -> float:
+    """How many API calls Open-Meteo counts a request as (fractional).
+
+    Each 14 days of data for one location, and each 10 variables, count as one
+    call: 1 year with 10 variables is about 26 calls. Minimum 1 per request.
+    """
+    return max(1.0, days / 14) * max(1.0, n_variables / 10)
+
+
 def _get_json(url: str, params: dict) -> dict:
     resp = _session.get(url, params=params, timeout=TIMEOUT_SECONDS)
     if not resp.ok:
@@ -47,7 +65,7 @@ def _get_json(url: str, params: dict) -> dict:
             reason = resp.json().get("reason", resp.text)
         except ValueError:
             reason = resp.text
-        raise RuntimeError(f"Open-Meteo {resp.status_code}: {reason[:300]}")
+        raise OpenMeteoError(resp.status_code, str(reason)[:300])
     return resp.json()
 
 
