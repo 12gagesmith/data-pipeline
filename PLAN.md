@@ -126,7 +126,7 @@ WHERE rn = 1
 ```
 Overlapping fetches land as duplicate raw rows. The view keeps exactly one row per `(city_id, ts)`. Reanalysis (archive) wins over forecast-model data, and otherwise the newest load wins.
 
-**`v_today_vs_normal`**: last 24 hours of live data joined to a climatology from the seed. The climatology is the average temperature for the same city, the same hour of day, and the same day of year ±3 days, over 2000 → seed end. It feeds the demo query "how does today compare to the 26-year average?"
+**`v_today_vs_normal`**: the last 14 days of live data joined to `climatology`, a table built once from the seed. The climatology is the average temperature for the same city, the same hour of day, and the same day of year ±3 days, over 2000 → seed end. It feeds the demo query "how does today compare to the 26-year average?" The rest of the dashboard layer is described in Phase 4.
 
 ---
 
@@ -149,6 +149,8 @@ data-pipeline/
   scripts/                   # check_setup, setup_bigquery, smoke_test
   sql/01_tables.sql
   sql/02_views.sql
+  sql/03_dashboard.sql       # climatology + yearly tables, dashboard views
+  docs/dashboard.md          # Looker Studio build steps
   infra/setup_gcp.sh         # gcloud: service account, IAM, Workload Identity Federation
   docs/architecture.png
   .gitignore                 # data/, .env, *.json credentials, .venv/
@@ -196,6 +198,9 @@ data-pipeline/
 5. **Keep-alive:** about once a day, move every table and view's expiry to 59 days ahead (see §2).
 6. Error handling:
    - HTTP timeouts are 10 s to connect and 30 s to read. In-script retries with backoff cover connection errors, 429, and 5xx. A server's `Retry-After` is honored up to 60 s; urllib3 alone would sleep as long as it says.
+   - If `api.open-meteo.com` can't be reached, the same request goes to `historical-forecast-api.open-meteo.com`. It serves identical recent hours (checked hour by hour) from a different machine on a different hosting provider. Whichever host answers is tried first for the rest of the run. HTTP errors from Open-Meteo don't switch hosts.
+   - A city that still fails gets one more try at the end of the run.
+   - Each run logs the address `api.open-meteo.com` resolved to, and marks any city served by the fallback.
    - After 4 minutes the run stops starting new fetches. The remaining cities are marked skipped and caught up next run, so the run always loads and logs well before the workflow's 15-minute timeout.
    - Some cities fail → the rest still load, `partial` status, a warning on the run page, and the script exits 0. Their watermarks don't move, so the next run fetches their missing hours.
    - All cities fail, or BigQuery rejects the load → write an `error` log row and exit 1, so GitHub marks the run failed and emails you.
@@ -215,19 +220,45 @@ Why a watermark instead of a fixed window:
 - A simulated outage for two cities logged `partial`, loaded the other eight, and exited 0.
 - A simulated outage for every city logged `error` and exited 1.
 - A simulated slow network ran out of time after two cities, loaded them, skipped the other eight, and logged `partial`.
+- Added later: one city failing once was saved by the end-of-run retry. With the main host unreachable, it was tried once and then all 10 cities came from the fallback. With both hosts unreachable, the run logged `error` and exited 1.
 
 After pushing, trigger one manual run. Check that `ingest_log` has a row and the seed gap is filled.
 
 **First real run (2026-11-13, run 43385320853): `partial`.** Connections from the GitHub runner to `api.open-meteo.com` stalled for about 5 minutes. Provo ran out of retries; Salt Lake City got through on its last try, and the other eight then reused that connection. So 9 cities loaded 1,404 rows, Provo's watermark stayed put, and the run took 6 of its 10 allowed minutes. The error message was also cut off before the real cause. That led to the short connect timeout, the 4-minute budget, the `Retry-After` cap, and readable error messages above.
 
+**The stall kept coming back.** It hit 3 of the first 6 GitHub runs:
+- 43385320853 at 07:23: `partial`.
+- 43524355087 at 23:05: `partial`. The first city failed, and the connection recovered about 2.5 minutes later.
+- 43525115122 at 23:11: `error`. It stalled through the whole 4-minute budget. The safeguards worked: the run logged and exited before the timeout.
+
+Scheduled runs at 16:33 and 22:43 were instant. So was a one-off check from a separate runner, which reached both `api.open-meteo.com` addresses and the fallback host in under 0.6 s, 30 tries out of 30. That makes it intermittent and specific to some runners, so the job now routes around it with the end-of-run retry and the fallback host. **First run with the fallback** (43526576921 at 23:22): the main host (51.81.167.44) stalled for 79 s, then all 10 cities came from the fallback in 2 s, and the run ended `ok`.
+
 ### Phase 4 — Looker Studio (~2 hrs)
-1. Add BigQuery data sources in project `wx-pipeline`: `v_hourly`, `ingest_log`, `v_today_vs_normal`.
-2. **Set data freshness to 15 minutes.** The default is 12 hours, which would make the demo look dead.
-3. Build the dashboard:
-   - **Heartbeat:** bar chart of `rows_loaded` per run over time, from `ingest_log`.
-   - **Scorecards:** latest observation `ts`, hours since the last `ok` run, total distinct rows.
-   - **Growth:** cumulative distinct rows by `ingested_at` date.
-   - **Today vs normal:** last 7 days of temperature per city against the 26-year same-date mean, plus an anomaly table.
+**What's in BigQuery** ([sql/03_dashboard.sql](sql/03_dashboard.sql)): all the dashboard logic, so Looker Studio needs no calculated fields.
+- **`climatology`**: the normal temperature per city, day of year, and UTC hour. It's the 2000–2026 mean over that day ±3 days (182–196 readings each), plus the 10th and 90th percentiles. **`yearly_summary`**: one row per city per full year, 2000–2025. Both are tables built once from the seed with `CREATE TABLE … AS SELECT` (tested: the sandbox allows it). The seed never changes, so they're never rebuilt, and the dashboard reads 5 MB instead of 26 years.
+- **Views:**
+  - `v_status`: one row for the scorecards.
+  - `v_freshness`: per city, hours behind and missing hours. It counts distinct hours in `hourly_raw` directly, which costs half the bytes of going through `v_hourly`.
+  - `v_runs`: per run, the trigger, the catch-up window, and the gap since the previous run.
+  - `v_today_vs_normal`: the last 14 days, hour by hour, next to the normal.
+  - `v_anomaly_24h`: per city, the last 24 stored hours vs normal.
+- **`ingest_log.triggered_by`** (`scheduled` / `manual` / `local`), added with `ALTER TABLE … ADD COLUMN`. It shows which runs started with no human involved. `v_runs` fills in the four runs from before the column existed, taken from the Actions tab.
+
+**What changed from the original sketch:**
+- The page leads with **freshness and missing hours**, not run counts, because GitHub drops most scheduled runs (§2).
+- The run chart plots **hours fetched per run**, so a catch-up after skipped runs shows up as a tall bar.
+- "Growth" was dropped. The 2.35M-row seed would flatten the trickle to an invisible line.
+
+**Cost**, measured per chart query:
+- `v_status`: 31–41 MB.
+- `v_freshness`: 41 MB.
+- `v_runs` and `yearly_summary`: 10 MB each (the minimum).
+- `v_today_vs_normal`: 84 MB.
+- `v_anomaly_24h`: 104 MB.
+
+Opening both pages uncached costs about 550 MB, so 1 TB covers about 1,800 full loads a month. The 15-minute cache makes repeats free.
+
+**Build steps for Looker Studio:** [docs/dashboard.md](docs/dashboard.md), which covers connecting the six sources, setting data freshness to 15 minutes, and both pages chart by chart.
 
 ### Phase 5 — Write-up, demo, follow-up (~2 hrs, then 1 week of waiting)
 1. Let the workflow run **at least 24 hours** before recording, so the charts show many unattended runs. The Actions tab doubles as a run history.
