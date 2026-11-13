@@ -26,7 +26,10 @@ in by the next successful run, because each run starts from what's actually
 stored. The very first run fills the gap between the seed's end and now.
 
 Failure rules:
-- Some cities fail: the rest are still loaded, the status is 'partial', and
+- A city that fails gets one more try at the end of the run. The first
+  connections from a fresh GitHub runner sometimes stall for a couple of
+  minutes and then recover, so the retry usually works.
+- Some cities still fail: the rest are still loaded, the status is 'partial', and
   the run exits 0. The failed cities' watermarks don't move, so the next run
   fetches their missing hours.
 - Every city fails, or BigQuery rejects the load: the status is 'error' and the
@@ -178,17 +181,26 @@ def main() -> int:
     # 1-3. Watermark, window, fetch.
     marks, billed = get_watermarks(client, raw)
     print(f"Watermark query billed {billed / 1e6:.1f} MB\n")
-    results = []
+    cities = settings.load_cities()
+    by_city: dict[str, CityResult] = {}
     deadline = time.monotonic() + FETCH_BUDGET_SECONDS
-    for city in settings.load_cities():
-        start, end = window_for(marks.get(city.city_id), now)
-        if time.monotonic() > deadline:
-            r = CityResult(city, start, end, [], "skipped: out of time this run")
-        else:
-            r = fetch_city(city, start, end, run_id, started_at)
-        results.append(r)
-        outcome = f"{len(r.rows):5} rows" if r.error is None else f"FAILED: {r.error}"
-        print(f"  {city.city_id:15} {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}  {outcome}", flush=True)
+    # Pass 2 gives each failed city one more try. A fresh GitHub runner's first
+    # connections to Open-Meteo sometimes stall for a couple of minutes and
+    # then recover, so by the end of pass 1 the retry usually goes through.
+    for pass_number in (1, 2):
+        todo = [c for c in cities if c.city_id not in by_city or by_city[c.city_id].error]
+        if pass_number == 2 and todo:
+            print(f"\nRetrying {len(todo)} failed {'city' if len(todo) == 1 else 'cities'}")
+        for city in todo:
+            start, end = window_for(marks.get(city.city_id), now)
+            if time.monotonic() > deadline:
+                r = CityResult(city, start, end, [], "skipped: out of time this run")
+            else:
+                r = fetch_city(city, start, end, run_id, started_at)
+            by_city[city.city_id] = r
+            outcome = f"{len(r.rows):5} rows" if r.error is None else f"FAILED: {r.error}"
+            print(f"  {city.city_id:15} {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}  {outcome}", flush=True)
+    results = [by_city[c.city_id] for c in cities]
 
     ok = [r for r in results if r.error is None]
     errors = [f"{r.city.city_id}: {r.error}" for r in results if r.error]
