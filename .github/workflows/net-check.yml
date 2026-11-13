@@ -1,0 +1,33 @@
+# TEMPORARY diagnostic: how quickly can a GitHub runner reach each Open-Meteo host?
+# Run once with `gh workflow run net-check.yml`, then delete this file.
+name: net-check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - run: |
+          q='latitude=40.23&longitude=-111.66&hourly=temperature_2m&forecast_days=1'
+          try() {  # label, then extra curl args
+            label=$1; shift
+            for i in 1 2 3 4 5 6; do
+              curl -s -o /dev/null --max-time 15 "$@" \
+                -w "  $label try $i: ip %{remote_ip}  connect %{time_connect}s  tls %{time_appconnect}s  total %{time_total}s  http %{http_code}\n" \
+                || echo "  $label try $i: FAILED (curl exit $?)"
+            done
+          }
+          for host in api.open-meteo.com historical-forecast-api.open-meteo.com archive-api.open-meteo.com; do
+            echo "== $host resolves to: $(dig +short $host A | tr '\n' ' ')"
+            try "$host" "https://$host/v1/forecast?$q"
+          done
+          for ip in 51.81.167.44 167.114.211.86; do
+            echo "== api.open-meteo.com pinned to $ip"
+            try "$ip" --resolve "api.open-meteo.com:443:$ip" "https://api.open-meteo.com/v1/forecast?$q"
+          done
