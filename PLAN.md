@@ -16,6 +16,8 @@
 
 ## 1. Architecture
 
+The finished diagram is [docs/architecture.png](docs/architecture.png). The sketch below is the original plan. Since then the build added the fallback host, the `climatology` and `yearly_summary` tables, and the other dashboard views.
+
 ```mermaid
 flowchart LR
   subgraph Seed["One-time seed (laptop)"]
@@ -281,13 +283,15 @@ Opening both pages uncached costs about 550 MB, so 1 TB covers about 1,800 full 
 
 ## 7. Requirements checklist
 
-- [ ] **Idempotency:** append-only raw table plus the `v_hourly` dedup on `(city_id, ts)`
-- [ ] **Gaps and failures:** watermark-based backfill, in-script retries, `ingest_log` status rows, GitHub failure emails, a documented archive lag
-- [ ] **Secrets:** no keys in the repo; WIF (keyless) or a GitHub Actions secret; ADC locally; `.gitignore` covers `data/` and `*.json` credentials
-- [ ] **Cost:** no billing account linked (screenshot), GitHub Actions usage (screenshot), $0
-- [ ] **Architecture sketch:** export the diagram in §1 to `docs/architecture.png`
-- [ ] **30-second demo video**
-- [ ] **Follow-up video (+1 week)**
+Status on 2026-11-14. The write-up for each item is in the [README](README.md).
+
+- [x] **Idempotency:** append-only raw table plus the `v_hourly` dedup on `(city_id, ts)`. 352 overlap copies are hidden; the smoke test proves it.
+- [x] **Gaps and failures:** watermark backfill, retries, the fallback host, a 4-minute budget, `ingest_log` status rows, GitHub failure emails, and the documented archive lag. Real incidents are in the README.
+- [x] **Secrets:** keyless WIF, 0 service-account keys, 0 GitHub secrets, 0 credential-like strings in git history. ADC locally; `.gitignore` covers `.env`, `data/`, and `*.json`.
+- [ ] **Cost:** $0, with usage numbers in the README. **Still needed:** screenshots at `docs/billing.png` and `docs/github-usage.png` (steps in [docs/demo.md](docs/demo.md)).
+- [x] **Architecture sketch:** [docs/architecture.png](docs/architecture.png), from `docs/architecture.svg`.
+- [ ] **30-second demo video:** script in [docs/demo.md](docs/demo.md).
+- [ ] **Follow-up video (+1 week):** checklist in [docs/demo.md](docs/demo.md).
 
 ## 8. Gotchas to remember
 
