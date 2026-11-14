@@ -37,7 +37,11 @@ Looker Studio caches query results for **12 hours** by default. At that setting,
 
 ## 3. Page 1: Pipeline health
 
-Rename the page with **Page → Manage pages** and call it "Pipeline health". Add a title with **Insert → Text**, for example "Weather pipeline: Open-Meteo → GitHub Actions → BigQuery".
+Rename the page "Pipeline health":
+1. Open the **Report pages** panel by clicking **Page 1 of 1** in the toolbar, or with **Page → Manage pages** (which can be greyed out).
+2. Hover over the page, click its **⋮** menu, and choose **Rename**.
+
+Both routes need edit mode: if the top right shows an **Edit** button, click it first. The name is only a label, so you can also skip this and rename later. Add a title with **Insert → Text**, for example "Weather pipeline: Open-Meteo → GitHub Actions → BigQuery".
 
 **Scorecards.** Add each one with **Insert → Scorecard**:
 
@@ -74,7 +78,7 @@ Rename the page with **Page → Manage pages** and call it "Pipeline health". Ad
 
 ## 4. Page 2: Weather
 
-Add a page with **Page → New page** and call it "Weather".
+Add a page with **Page → New page**, then rename it "Weather" the same way: click the **Page … of …** button in the toolbar, then **⋮ → Rename**.
 
 **City picker.** Click **Insert → Drop-down list** and set the data source to `v_today_vs_normal`.
 - Control field: `city`.
