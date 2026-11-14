@@ -18,6 +18,11 @@ The dashboard has two pages:
 
 Times are **UTC** unless a field name says local (`local_time`, `newest_hour_local`, `through_local_time`).
 
+**Watch out for the automatic date filter.** Looker Studio attaches a date filter to any chart whose data source has a date field. You'll see it as **Date range dimension** and **Default date range** in the chart's Setup panel. The default, **Auto**, usually means the last 28 days ending *yesterday*, so a chart of recent runs can come up empty ("No data"). When that happens:
+1. Set **Default date range** to **Custom**.
+2. In the picker's drop-down, choose **Advanced**.
+3. Set the start to **Today minus 30 days** and the end to **Today**.
+
 ## 1. Connect the data sources
 
 1. Open [lookerstudio.google.com](https://lookerstudio.google.com), signed in with the Google account that owns the `wx-pipeline-514522` project. The first time, Looker Studio asks a few account questions and asks you to accept its terms.
@@ -69,11 +74,13 @@ Both routes need edit mode: if the top right shows an **Edit** button, click it 
 - Metric: `window_hours`.
 - Sort by `started_at`, ascending.
 - Title: "Hours each run fetched". A tall bar is a run catching up after skipped ones.
+- Default date range: **Custom → Advanced**, Today minus 30 days to Today (see the date-filter note above).
 
 **Run table.** Click **Insert → Table** and set the data source to `v_runs`.
 - Dimensions: `started_at`, `triggered_by`, `status`.
 - Metrics: `window_hours`, `rows_loaded`, `hours_since_previous_run`, `duration_s`.
 - Sort by `started_at`, descending.
+- Default date range: **Custom → Advanced**, Today minus 30 days to Today. Otherwise today's runs are filtered out.
 - Optionally, under **Style → Conditional formatting**, color rows red where `status` equals `error` and yellow where it equals `partial`.
 
 ## 4. Page 2: Weather
